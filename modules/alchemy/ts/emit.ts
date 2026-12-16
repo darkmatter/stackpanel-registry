@@ -25,10 +25,13 @@ export interface ImportSpec {
 }
 
 export interface ProviderSpec {
-  readonly package: string;
+  readonly package?: string | null;
+  readonly localModule?: string | null;
   readonly namespace: string;
   readonly providersExpr: string;
   readonly stateExpr?: string | null;
+  readonly dependsOn?: readonly string[];
+  readonly files?: Record<string, string>;
 }
 
 export interface ResourceIR {
@@ -44,6 +47,7 @@ export interface ResourceIR {
   readonly extraImports?: readonly ImportSpec[];
   readonly codegen?: CodegenPolicy | null;
   readonly customSource?: string | null;
+  readonly extraFiles?: Record<string, string>;
 }
 
 export interface ManifestIR {
@@ -324,6 +328,113 @@ function relativeImport(fromFile: string, toFile: string): string {
   return rel.startsWith(".") ? rel : `./${rel}`;
 }
 
+function providerImportFrom(
+  providerId: string,
+  provider: ProviderSpec,
+  fromFile: string,
+  outputDir: string,
+): string {
+  if (provider.package) {
+    return provider.package;
+  }
+  if (provider.localModule) {
+    return relativeImport(fromFile, `${outputDir}/${normalizePosix(provider.localModule)}`);
+  }
+  throw new Error(
+    `alchemy emit: provider "${providerId}" must specify either "package" or "localModule"`,
+  );
+}
+
+function expandActiveProviders(
+  seeds: readonly string[],
+  providers: Record<string, ProviderSpec>,
+): string[] {
+  const visited = new Set<string>();
+  const visiting = new Set<string>();
+  const stack: string[] = [];
+
+  function visit(pid: string) {
+    if (visited.has(pid)) return;
+    if (visiting.has(pid)) {
+      const cycleStart = stack.indexOf(pid);
+      const cycle = [...stack.slice(cycleStart), pid].join(" -> ");
+      throw new Error(`alchemy emit: cyclic provider dependency detected: ${cycle}`);
+    }
+    const spec = providers[pid];
+    if (!spec) {
+      throw new Error(`alchemy emit: unknown active provider "${pid}"`);
+    }
+    visiting.add(pid);
+    stack.push(pid);
+    for (const dep of spec.dependsOn ?? []) {
+      visit(dep);
+    }
+    stack.pop();
+    visiting.delete(pid);
+    visited.add(pid);
+  }
+
+  for (const seed of seeds) {
+    visit(seed);
+  }
+  return [...visited].sort();
+}
+
+function renderProvidersLayer(
+  activeProviders: readonly string[],
+  providers: Record<string, ProviderSpec>,
+): string {
+  const activeSet = new Set(activeProviders);
+  const depsOf = new Map<string, string[]>();
+  const dependedOn = new Set<string>();
+  let hasDeps = false;
+
+  for (const pid of activeProviders) {
+    const deps = (providers[pid]!.dependsOn ?? []).filter((d) => activeSet.has(d));
+    depsOf.set(pid, deps);
+    if (deps.length > 0) {
+      hasDeps = true;
+      for (const d of deps) dependedOn.add(d);
+    }
+  }
+
+  const mergeExprs = (exprs: readonly string[]): string =>
+    exprs.length === 1 ? exprs[0]! : `Layer.mergeAll(${exprs.join(", ")})`;
+
+  if (!hasDeps) {
+    return mergeExprs(activeProviders.map((pid) => providers[pid]!.providersExpr));
+  }
+
+  const memo = new Map<string, number>();
+  const depth = (pid: string): number => {
+    const cached = memo.get(pid);
+    if (cached !== undefined) return cached;
+    const deps = depsOf.get(pid) ?? [];
+    const d = deps.length === 0 ? 0 : 1 + Math.max(...deps.map(depth));
+    memo.set(pid, d);
+    return d;
+  };
+
+  for (const pid of activeProviders) depth(pid);
+  const maxDepth = Math.max(1, ...activeProviders.map((pid) => memo.get(pid) ?? 0));
+
+  const levels = new Map<number, string[]>();
+  for (const pid of activeProviders) {
+    const deps = depsOf.get(pid) ?? [];
+    const lvl = deps.length === 0 && !dependedOn.has(pid) ? maxDepth : (memo.get(pid) ?? 0);
+    const list = levels.get(lvl) ?? [];
+    list.push(providers[pid]!.providersExpr);
+    levels.set(lvl, list);
+  }
+
+  const sortedLevels = [...levels.keys()].sort((a, b) => a - b);
+  let acc = mergeExprs(levels.get(sortedLevels[0]!)!);
+  for (const lvl of sortedLevels.slice(1)) {
+    acc = `${mergeExprs(levels.get(lvl)!)}.pipe(Layer.provideMerge(${acc}))`;
+  }
+  return acc;
+}
+
 function resolvePolicy(
   targetId: string,
   resourcePolicy: CodegenPolicy | null | undefined,
@@ -405,16 +516,73 @@ export function emitStack(manifest: ManifestIR): EmittedTarget[] {
 
   const targets: EmittedTarget[] = [];
 
-  // Pass 2: emit one standalone TS file per resource.
+  // Determine active providers (transitively expanding `dependsOn`) early so we
+  // can emit scaffolded provider files before resources.
+  const seedProviders = [
+    ...new Set(orderedKeys.map((k) => manifest.resources[k]!.provider)),
+  ].sort();
+  if (
+    manifest.stateBackend !== "local" &&
+    manifest.stateBackend !== "hosted" &&
+    manifest.stateBackend !== "configured" &&
+    manifest.stateBackend in manifest.providers &&
+    !seedProviders.includes(manifest.stateBackend)
+  ) {
+    seedProviders.push(manifest.stateBackend);
+  }
+  if (seedProviders.length === 0 && "cloudflare" in manifest.providers) {
+    seedProviders.push("cloudflare");
+  }
+  const activeProviders = expandActiveProviders(seedProviders, manifest.providers);
+
+  // Pass 1.5: emit scaffolded custom provider files (`provider.files`).
+  const seenProviderRelPaths = new Set<string>();
+  for (const pid of activeProviders) {
+    const provider = manifest.providers[pid]!;
+    for (const [rel, rawSource] of Object.entries(provider.files ?? {}).sort(([a], [b]) =>
+      a.localeCompare(b),
+    )) {
+      const normRel = normalizePosix(rel);
+      const relPath = `${outputDir}/${normRel}`;
+      if (seenProviderRelPaths.has(relPath)) continue;
+      seenProviderRelPaths.add(relPath);
+      const targetId = normRel.startsWith("providers/") ? normRel : `providers/${normRel}`;
+      const policy = resolvePolicy(targetId, undefined, manifest);
+      const content = rawSource.endsWith("\n") ? rawSource : `${rawSource}\n`;
+      targets.push({ id: targetId, relPath, content, sha256: sha256(content), policy });
+    }
+  }
+
+  // Pass 2: emit one standalone TS file per resource (plus any component extraFiles).
   for (const key of orderedKeys) {
     const res = manifest.resources[key]!;
     const targetId = `resources/${key}`;
     const relPath = `${outputDir}/resources/${key}.ts`;
     const policy = resolvePolicy(targetId, res.codegen, manifest);
 
+    const emitExtraFiles = () => {
+      for (const [rel, rawSource] of Object.entries(res.extraFiles ?? {}).sort(([a], [b]) =>
+        a.localeCompare(b),
+      )) {
+        const normRel = normalizePosix(rel);
+        const extraId = `resources/${key}/${normRel}`;
+        const extraRelPath = `${outputDir}/resources/${normRel}`;
+        const extraPolicy = resolvePolicy(extraId, res.codegen, manifest);
+        const extraContent = rawSource.endsWith("\n") ? rawSource : `${rawSource}\n`;
+        targets.push({
+          id: extraId,
+          relPath: extraRelPath,
+          content: extraContent,
+          sha256: sha256(extraContent),
+          policy: extraPolicy,
+        });
+      }
+    };
+
     if (res.customSource) {
       const content = res.customSource.endsWith("\n") ? res.customSource : `${res.customSource}\n`;
       targets.push({ id: targetId, relPath, content, sha256: sha256(content), policy });
+      emitExtraFiles();
       continue;
     }
 
@@ -431,7 +599,10 @@ export function emitStack(manifest: ManifestIR): EmittedTarget[] {
     const serviceMode = isService.get(key)!;
 
     const imports: ImportSpec[] = [
-      { from: provider.package, namespace: provider.namespace },
+      {
+        from: providerImportFrom(res.provider, provider, relPath, outputDir),
+        namespace: provider.namespace,
+      },
       ...(res.extraImports ?? []),
     ];
     if (usage.usesStage || res.namespace) {
@@ -495,35 +666,18 @@ export function emitStack(manifest: ManifestIR): EmittedTarget[] {
 
     const content = `${collectImports(imports)}\n\n${body}\n`;
     targets.push({ id: targetId, relPath, content, sha256: sha256(content), policy });
+    emitExtraFiles();
   }
 
   // Pass 3: emit root `alchemy.run.ts` composing providers, state, Layer graph, apps, and outputs.
-  const activeProviders = [
-    ...new Set(orderedKeys.map((k) => manifest.resources[k]!.provider)),
-  ].sort();
-  if (
-    activeProviders.length === 0 &&
-    manifest.stateBackend !== "local" &&
-    manifest.stateBackend !== "hosted" &&
-    manifest.stateBackend !== "configured" &&
-    manifest.stateBackend in manifest.providers
-  ) {
-    activeProviders.push(manifest.stateBackend);
-  }
-  if (activeProviders.length === 0 && "cloudflare" in manifest.providers) {
-    activeProviders.push("cloudflare");
-  }
-
   const rootImports: ImportSpec[] = [{ from: "alchemy", namespace: "Alchemy" }];
-  const providerExprs: string[] = [];
 
   for (const pid of activeProviders) {
-    const p = manifest.providers[pid];
-    if (!p) {
-      throw new Error(`alchemy emit: unknown active provider "${pid}"`);
-    }
-    rootImports.push({ from: p.package, namespace: p.namespace });
-    providerExprs.push(p.providersExpr);
+    const p = manifest.providers[pid]!;
+    rootImports.push({
+      from: providerImportFrom(pid, p, entrypoint, outputDir),
+      namespace: p.namespace,
+    });
   }
 
   let stateExpr: string;
@@ -538,9 +692,15 @@ export function emitStack(manifest: ManifestIR): EmittedTarget[] {
       rootImports.push({ from: "alchemy/State", named: ["localState"] });
       stateExpr = "localState()";
     }
-  } else if (manifest.stateBackend in manifest.providers && manifest.providers[manifest.stateBackend]!.stateExpr) {
+  } else if (
+    manifest.stateBackend in manifest.providers &&
+    manifest.providers[manifest.stateBackend]!.stateExpr
+  ) {
     const stateProvider = manifest.providers[manifest.stateBackend]!;
-    rootImports.push({ from: stateProvider.package, namespace: stateProvider.namespace });
+    rootImports.push({
+      from: providerImportFrom(manifest.stateBackend, stateProvider, entrypoint, outputDir),
+      namespace: stateProvider.namespace,
+    });
     stateExpr = stateProvider.stateExpr!;
   } else {
     rootImports.push({ from: "alchemy/State", named: ["localState"] });
@@ -554,7 +714,10 @@ export function emitStack(manifest: ManifestIR): EmittedTarget[] {
     (k) => outputUsage.deps.has(k) || (referencedBy.get(k)?.size ?? 0) === 0,
   );
 
-  const needsLayer = providerExprs.length > 1 || serviceKeys.length > 1 || serviceKeys.some((k) => (edges.get(k)?.size ?? 0) > 0);
+  const needsLayer =
+    activeProviders.length > 1 ||
+    serviceKeys.length > 1 ||
+    serviceKeys.some((k) => (edges.get(k)?.size ?? 0) > 0);
   if (needsLayer) {
     rootImports.push({ from: "effect/Layer", namespace: "Layer" });
   }
@@ -618,10 +781,7 @@ export function emitStack(manifest: ManifestIR): EmittedTarget[] {
     resourcesLayerDecl = `${prefix}const Resources = Layer.mergeAll(${allVars.join(", ")});\n\n`;
   }
 
-  const providersCode =
-    providerExprs.length === 1
-      ? providerExprs[0]!
-      : `Layer.mergeAll(${providerExprs.join(", ")})`;
+  const providersCode = renderProvidersLayer(activeProviders, manifest.providers);
 
   const progLines: string[] = [];
   if (outputUsage.usesStage) {

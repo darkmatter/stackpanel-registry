@@ -128,6 +128,29 @@ let
     };
   };
 
+  # Verify custom scaffolded providers (`upstash`, `aws-ec2`) register files,
+  # deployEnvs, and transitively expand `dependsOn` (aws-ec2 -> aws).
+  customScaffoldProvidersSp = evalConsumer {
+    extra = {
+      stackpanel.modules.alchemy.enable = true;
+      stackpanel.alchemy = {
+        codegenMode = "auto";
+        resources = {
+          cache = {
+            provider = "upstash";
+            construct = "UpstashRedis";
+            props.name = "unit-cache";
+          };
+          box = {
+            provider = "aws-ec2";
+            construct = "Ec2Instance";
+            props.name = "unit-box";
+          };
+        };
+      };
+    };
+  };
+
   # Test adapter resolution precedence across all 4 tiers.
   resolveFor =
     {
@@ -452,5 +475,37 @@ in
       "sops"
       "value"
     ];
+  }
+  {
+    name = "bundled providers include aws, aws-ec2, cloudflare, docker, github, neon, and upstash";
+    actual = builtins.sort builtins.lessThan (builtins.attrNames defaultSp.alchemy.providers);
+    expected = [
+      "aws"
+      "aws-ec2"
+      "cloudflare"
+      "docker"
+      "github"
+      "neon"
+      "upstash"
+    ];
+  }
+  {
+    name = "custom providers scaffold local files, contribute deployEnvs, and expand dependsOn";
+    actual = {
+      hasUpstashFile = customScaffoldProvidersSp.files.entries ? "alchemy/providers/upstash-redis.ts";
+      hasEc2File = customScaffoldProvidersSp.files.entries ? "alchemy/providers/ec2-instance.ts";
+      hasLifecycleFile = customScaffoldProvidersSp.files.entries ? "alchemy/providers/ec2-lifecycle.ts";
+      hasUpstashEmail = customScaffoldProvidersSp.envs.deploy ? UPSTASH_EMAIL;
+      hasUpstashApiKey = customScaffoldProvidersSp.envs.deploy ? UPSTASH_API_KEY;
+      awsEc2DependsOn = customScaffoldProvidersSp.alchemy.providers.aws-ec2.dependsOn;
+    };
+    expected = {
+      hasUpstashFile = true;
+      hasEc2File = true;
+      hasLifecycleFile = true;
+      hasUpstashEmail = true;
+      hasUpstashApiKey = true;
+      awsEc2DependsOn = [ "aws" ];
+    };
   }
 ]

@@ -52,9 +52,12 @@
   },
   "providers": [
     "aws",
+    "aws-ec2",
     "cloudflare",
+    "docker",
     "github",
-    "neon"
+    "neon",
+    "upstash"
   ],
   "resources": {
     "db": {

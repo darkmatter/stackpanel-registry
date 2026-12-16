@@ -66,10 +66,17 @@ stack deploy web
 alchemy:dev                          # live local dev loop
 ```
 
+## Bundled Providers
+
+Built-in provider modules under `nix/providers/` follow the same public contract as third-party modules:
+
+- **NPM providers:** `aws` (`@alchemy.run/aws`), `cloudflare` (`@alchemy.run/cloudflare` + 13 framework adapters), `docker` (`@alchemy.run/docker`), `github` (`@alchemy.run/github`), `neon` (`@alchemy.run/neon`).
+- **Scaffolded custom providers:** `upstash` (scaffolds standalone `alchemy/providers/upstash-redis.ts` calling the Upstash API directly) and `aws-ec2` (scaffolds `alchemy/providers/ec2-instance.ts` + `ec2-lifecycle.ts` using `@distilled.cloud/aws/ec2`, chained onto `AWS.providers()` via `Layer.provideMerge`).
+
 ## Publishing Reusable Stacks & Framework Adapters
 
 External Stackpanel modules plug directly into the fixed point without touching this module:
 
-- **`stackpanel.alchemy.providers.<id>`** — register an Alchemy v2 provider package, `providersExpr`, optional `stateExpr`, and conditional `deployEnvs`.
+- **`stackpanel.alchemy.providers.<id>`** — register an Alchemy v2 NPM provider (`package`) or a scaffolded custom provider (`localModule` + `files`), along with `providersExpr`, optional `stateExpr`, `dependsOn` (chained via `Layer.provideMerge`), `requiredPackages`, and conditional `deployEnvs`.
 - **`stackpanel.alchemy.adapters."<host>:<framework>"`** — map a framework module to an Alchemy construct (e.g. `Website.Waku`). Framework modules may also emit `deployMetadata.alchemy = { provider, construct, props }`.
-- **`stackpanel.alchemy.resources.<id>`** — contribute resources (with `lib.mkDefault`) into the consumer's fixed-point graph.
+- **`stackpanel.alchemy.resources.<id>`** — contribute resources (with `lib.mkDefault`) into the consumer's fixed-point graph, or emit multi-file custom components via `emit` + `extraFiles`.
