@@ -1,0 +1,110 @@
+// =============================================================================
+// ec2-lifecycle.ts — EC2 instance lifecycle decision helpers
+//
+// Pure functions (no AWS calls) that decide whether an EC2 instance must be
+// replaced, and when it is ready. The Ec2Instance resource stores a
+// normalized snapshot of its props and compares snapshot to snapshot, so
+// fields AWS adds on its own never trigger a replacement.
+// =============================================================================
+
+export interface Ec2InstanceProps {
+  /** The instance's `Name` tag. */
+  name: string;
+  ami: string;
+  instanceType: string;
+  subnetId: string;
+  securityGroupIds: string[];
+  keyName?: string | null;
+  /** Instance profile name or ARN. */
+  iamInstanceProfile?: string | null;
+  userData?: string | null;
+  /** Root EBS volume size in GiB (gp3). */
+  rootVolumeSize?: number | null;
+  associatePublicIp?: boolean;
+  tags?: Record<string, string>;
+}
+
+/** Deterministic representation of EC2 props, used for diffing across deploys. */
+export interface NormalizedEc2InstanceProps {
+  ami: string;
+  instanceType: string;
+  subnetId: string;
+  securityGroupIds: string[];
+  keyName: string | null;
+  iamInstanceProfile: string | null;
+  userData: string | null;
+  rootVolumeSize: number | null;
+  associatePublicIp: boolean;
+  tags: Record<string, string>;
+}
+
+const sortRecord = (value: Record<string, string> | undefined): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(value ?? {}).sort(([left], [right]) => left.localeCompare(right)),
+  );
+
+/**
+ * Convert props into a deterministic snapshot. Arrays and records are
+ * sorted, so ordering differences never trigger replacements.
+ */
+export const normalizeEc2InstanceProps = (props: Ec2InstanceProps): NormalizedEc2InstanceProps => ({
+  ami: props.ami,
+  instanceType: props.instanceType,
+  subnetId: props.subnetId,
+  securityGroupIds: [...props.securityGroupIds].sort(),
+  keyName: props.keyName ?? null,
+  iamInstanceProfile: props.iamInstanceProfile ?? null,
+  userData: props.userData ?? null,
+  rootVolumeSize: props.rootVolumeSize ?? null,
+  associatePublicIp: props.associatePublicIp ?? true,
+  tags: sortRecord(props.tags),
+});
+
+/**
+ * Whether a change requires a new instance. Security groups and tags are
+ * updated in place; every launch-time setting replaces the instance.
+ */
+export const requiresEc2InstanceReplacement = (
+  previous: NormalizedEc2InstanceProps,
+  next: NormalizedEc2InstanceProps,
+): boolean =>
+  previous.ami !== next.ami ||
+  previous.instanceType !== next.instanceType ||
+  previous.subnetId !== next.subnetId ||
+  previous.keyName !== next.keyName ||
+  previous.iamInstanceProfile !== next.iamInstanceProfile ||
+  previous.userData !== next.userData ||
+  previous.rootVolumeSize !== next.rootVolumeSize ||
+  previous.associatePublicIp !== next.associatePublicIp;
+
+/** Tag keys to delete and tags to upsert to move from `previous` to `next`. */
+export const diffInstanceTags = (
+  previous: Record<string, string>,
+  next: Record<string, string>,
+): { readonly removed: string[]; readonly upsert: Record<string, string> } => ({
+  removed: Object.keys(previous).filter((key) => !(key in next)),
+  upsert: Object.fromEntries(Object.entries(next).filter(([key, value]) => previous[key] !== value)),
+});
+
+/**
+ * An instance is "ready" when it's running and, for public instances, has
+ * been assigned an IP or DNS name.
+ */
+export const isEc2InstanceReady = (
+  instance:
+    | {
+        State?: { Name?: string | null } | null;
+        PublicIpAddress?: string | null;
+        PublicDnsName?: string | null;
+      }
+    | null
+    | undefined,
+  requirePublicEndpoint: boolean,
+): boolean => {
+  if (instance?.State?.Name !== "running") return false;
+  if (!requirePublicEndpoint) return true;
+  return Boolean(instance.PublicIpAddress || instance.PublicDnsName);
+};
+
+/** Instance states that still represent a live instance. */
+export const LIVE_INSTANCE_STATES = ["pending", "running", "stopping", "stopped"];

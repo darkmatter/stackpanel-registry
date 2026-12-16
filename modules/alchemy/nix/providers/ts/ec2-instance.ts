@@ -1,0 +1,295 @@
+// =============================================================================
+// ec2-instance.ts — EC2 instance resource for Alchemy v2
+//
+// A focused EC2 instance resource with launch options (root volume size,
+// instance profile, user data) and in-place updates for tags and security
+// groups. Lifecycle decisions live in ec2-lifecycle.ts.
+//
+// Instances are tagged `alchemy_stage` / `alchemy_resource` plus Alchemy's
+// ownership tags. With no recorded state, `read` and `reconcile` find an
+// instance by those tags so existing instances are adopted instead of relaunched.
+// =============================================================================
+import * as ec2 from "@distilled.cloud/aws/ec2";
+import { Resource } from "alchemy";
+import { isResolved } from "alchemy/Diff";
+import * as Provider from "alchemy/Provider";
+import type { ProviderError } from "alchemy/Provider";
+import { Stage } from "alchemy/Stage";
+import { createInternalTags } from "alchemy/Tags";
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
+import { Base64 } from "effect/encoding";
+import * as Schedule from "effect/Schedule";
+import {
+  diffInstanceTags,
+  type Ec2InstanceProps,
+  isEc2InstanceReady,
+  LIVE_INSTANCE_STATES,
+  type NormalizedEc2InstanceProps,
+  normalizeEc2InstanceProps,
+  requiresEc2InstanceReplacement,
+} from "./ec2-lifecycle.ts";
+
+export type { Ec2InstanceProps, NormalizedEc2InstanceProps } from "./ec2-lifecycle.ts";
+
+export interface Ec2InstanceAttrs {
+  instanceId: string;
+  name: string;
+  publicIp: string | null;
+  privateIp: string | null;
+  publicDns: string | null;
+  state: string | null;
+  /** Props as last applied; undefined for an instance adopted without them. */
+  snapshot?: NormalizedEc2InstanceProps;
+}
+
+export interface Ec2Instance
+  extends Resource<"Stackpanel.EC2.Instance", Ec2InstanceProps, Ec2InstanceAttrs> {}
+
+export const Ec2Instance = Resource<Ec2Instance>("Stackpanel.EC2.Instance");
+
+export class Ec2InstanceError extends Data.TaggedError("Ec2InstanceError")<{
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
+
+const toProviderError = (error: unknown): ProviderError =>
+  typeof error === "object" &&
+  error !== null &&
+  typeof (error as { readonly _tag?: unknown })._tag === "string"
+    ? (error as ProviderError)
+    : new Ec2InstanceError({ message: "EC2 instance operation failed", cause: error });
+
+type DescribedInstance = NonNullable<
+  NonNullable<ec2.DescribeInstancesResult["Reservations"]>[number]["Instances"]
+>[number];
+
+const toAttrs = (
+  instance: DescribedInstance,
+  name: string,
+  snapshot: NormalizedEc2InstanceProps | undefined,
+): Ec2InstanceAttrs => ({
+  instanceId: instance.InstanceId!,
+  name,
+  publicIp: instance.PublicIpAddress ?? null,
+  privateIp: instance.PrivateIpAddress ?? null,
+  publicDns: instance.PublicDnsName || null,
+  state: instance.State?.Name ?? null,
+  snapshot,
+});
+
+const describe = (instanceId: string) =>
+  ec2.describeInstances({ InstanceIds: [instanceId] }).pipe(
+    Effect.map((result) => result.Reservations?.[0]?.Instances?.[0]),
+    Effect.catchTag("InvalidInstanceID.NotFound", () => Effect.succeed(undefined)),
+  );
+
+/** The newest live instance carrying all of `tags`. */
+const findByTags = (tags: Record<string, string>) =>
+  ec2
+    .describeInstances({
+      Filters: [
+        ...Object.entries(tags).map(([key, value]) => ({ Name: `tag:${key}`, Values: [value] })),
+        { Name: "instance-state-name", Values: LIVE_INSTANCE_STATES },
+      ],
+    })
+    .pipe(
+      Effect.map((result) =>
+        (result.Reservations ?? [])
+          .flatMap((reservation) => reservation.Instances ?? [])
+          .sort((a, b) => String(b.LaunchTime ?? "").localeCompare(String(a.LaunchTime ?? "")))[0],
+      ),
+    );
+
+const tagsOf = (instance: DescribedInstance | undefined): Record<string, string> =>
+  Object.fromEntries(
+    (instance?.Tags ?? []).flatMap((tag): Array<[string, string]> => (tag.Key ? [[tag.Key, tag.Value ?? ""]] : [])),
+  );
+
+const isLive = (instance: DescribedInstance | undefined): instance is DescribedInstance =>
+  !!instance?.InstanceId && LIVE_INSTANCE_STATES.includes(instance.State?.Name ?? "");
+
+/**
+ * The instance this resource launched, found by tags: Alchemy's ownership
+ * tags first, then the tags earlier stackpanel releases wrote.
+ */
+const findOwned = (id: string) =>
+  Effect.gen(function* () {
+    return (
+      (yield* findByTags(yield* createInternalTags(id))) ??
+      (yield* findByTags({ alchemy_stage: yield* Stage, alchemy_resource: id }))
+    );
+  });
+
+/** Tags stackpanel writes on every instance, besides the user's tags. */
+const managementTags = (id: string) =>
+  Effect.gen(function* () {
+    const stage = yield* Stage;
+    return {
+      ...(yield* createInternalTags(id)),
+      alchemy_stage: stage,
+      alchemy_resource: id,
+    };
+  });
+
+const formatIamInstanceProfile = (profile: string | null | undefined) =>
+  !profile ? undefined : profile.startsWith("arn:") ? { Arn: profile } : { Name: profile };
+
+/** Instance profiles take a few seconds to become usable after creation. */
+const isProfilePropagationError = (error: unknown) =>
+  typeof error === "object" &&
+  error !== null &&
+  /iamInstanceProfile/i.test(String((error as { message?: unknown }).message ?? ""));
+
+const waitUntilReady = (instanceId: string, requirePublicEndpoint: boolean) =>
+  describe(instanceId).pipe(
+    Effect.repeat({
+      schedule: Schedule.spaced("3 seconds"),
+      until: (instance) => isEc2InstanceReady(instance, requirePublicEndpoint),
+      times: 60,
+    }),
+    Effect.flatMap((instance) =>
+      instance && isEc2InstanceReady(instance, requirePublicEndpoint)
+        ? Effect.succeed(instance)
+        : Effect.fail(
+            new Ec2InstanceError({ message: `Timed out waiting for EC2 instance ${instanceId} to run` }),
+          ),
+    ),
+  );
+
+export const Ec2InstanceProvider = () =>
+  Provider.effect(
+    Ec2Instance,
+    Effect.gen(function* () {
+      return {
+        read: Effect.fn(
+          function* ({ id, olds, output }) {
+            const instance = output?.instanceId ? yield* describe(output.instanceId) : yield* findOwned(id);
+            if (!isLive(instance)) return undefined;
+            return toAttrs(instance, output?.name ?? olds?.name ?? id, output?.snapshot);
+          },
+          Effect.mapError(toProviderError),
+        ),
+
+        diff: Effect.fn(function* ({ news, olds }) {
+          if (!olds || !isResolved(news) || !isResolved(olds)) return;
+          if (
+            requiresEc2InstanceReplacement(
+              normalizeEc2InstanceProps(olds as Ec2InstanceProps),
+              normalizeEc2InstanceProps(news as Ec2InstanceProps),
+            )
+          ) {
+            return { action: "replace" } as const;
+          }
+        }),
+
+        reconcile: Effect.fn(
+          function* ({ id, news, output }) {
+            const snapshot = normalizeEc2InstanceProps(news);
+            const desiredTags = { Name: news.name, ...snapshot.tags, ...(yield* managementTags(id)) };
+            // With no recorded state (for example when the plan could not
+            // run `read` because some props were still unresolved), look the
+            // instance up by its tags before launching a new one.
+            const existing = output?.instanceId ? yield* describe(output.instanceId) : yield* findOwned(id);
+            let instanceId: string;
+
+            if (!isLive(existing)) {
+              const launched = yield* ec2
+                .runInstances({
+                  ImageId: news.ami,
+                  InstanceType: news.instanceType as ec2.InstanceType,
+                  KeyName: news.keyName ?? undefined,
+                  IamInstanceProfile: formatIamInstanceProfile(news.iamInstanceProfile),
+                  UserData: news.userData ? Base64.encode(news.userData) : undefined,
+                  MinCount: 1,
+                  MaxCount: 1,
+                  BlockDeviceMappings: news.rootVolumeSize
+                    ? [{ DeviceName: "/dev/xvda", Ebs: { VolumeSize: news.rootVolumeSize, VolumeType: "gp3" } }]
+                    : undefined,
+                  // A network interface is the only way to opt out of a
+                  // public address in a subnet that assigns one.
+                  ...(snapshot.associatePublicIp
+                    ? { SubnetId: news.subnetId, SecurityGroupIds: news.securityGroupIds }
+                    : {
+                        NetworkInterfaces: [
+                          {
+                            DeviceIndex: 0,
+                            SubnetId: news.subnetId,
+                            Groups: news.securityGroupIds,
+                            AssociatePublicIpAddress: false,
+                          },
+                        ],
+                      }),
+                  TagSpecifications: [
+                    {
+                      ResourceType: "instance",
+                      Tags: Object.entries(desiredTags).map(([Key, Value]) => ({ Key, Value })),
+                    },
+                  ],
+                })
+                .pipe(
+                  Effect.retry({
+                    while: isProfilePropagationError,
+                    schedule: Schedule.spaced("3 seconds"),
+                    times: 10,
+                  }),
+                );
+              const launchedId = launched.Instances?.[0]?.InstanceId;
+              if (!launchedId) {
+                return yield* new Ec2InstanceError({ message: `RunInstances returned no instance for ${news.name}` });
+              }
+              instanceId = launchedId;
+            } else {
+              instanceId = existing.InstanceId!;
+
+              // Tags: set every desired tag, and remove tags this resource set
+              // before but no longer wants. Other tags are left alone.
+              const managedKeys = new Set([
+                ...Object.keys(desiredTags),
+                ...(output?.snapshot ? Object.keys(output.snapshot.tags) : []),
+              ]);
+              const liveTags = tagsOf(existing);
+              const { removed, upsert } = diffInstanceTags(
+                Object.fromEntries(Object.entries(liveTags).filter(([key]) => managedKeys.has(key))),
+                desiredTags,
+              );
+              if (removed.length > 0) {
+                yield* ec2.deleteTags({ Resources: [instanceId], Tags: removed.map((Key) => ({ Key })) });
+              }
+              if (Object.keys(upsert).length > 0) {
+                yield* ec2.createTags({
+                  Resources: [instanceId],
+                  Tags: Object.entries(upsert).map(([Key, Value]) => ({ Key, Value })),
+                });
+              }
+
+              const liveGroups = (existing.SecurityGroups ?? [])
+                .flatMap((group) => (group.GroupId ? [group.GroupId] : []))
+                .sort();
+              if (
+                snapshot.securityGroupIds.length > 0 &&
+                JSON.stringify(liveGroups) !== JSON.stringify(snapshot.securityGroupIds)
+              ) {
+                yield* ec2.modifyInstanceAttribute({ InstanceId: instanceId, Groups: snapshot.securityGroupIds });
+              }
+            }
+
+            const instance = yield* waitUntilReady(instanceId, snapshot.associatePublicIp);
+            return toAttrs(instance, news.name, snapshot);
+          },
+          Effect.mapError(toProviderError),
+        ),
+
+        // Pipe the resource through `RemovalPolicy.retain()` to keep the
+        // instance when it leaves the stack.
+        delete: Effect.fn(
+          function* ({ output }) {
+            yield* ec2
+              .terminateInstances({ InstanceIds: [output.instanceId] })
+              .pipe(Effect.catchTag("InvalidInstanceID.NotFound", () => Effect.void));
+          },
+          Effect.mapError(toProviderError),
+        ),
+      };
+    }),
+  );

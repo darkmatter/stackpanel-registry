@@ -163,22 +163,43 @@ let
     {
       options = {
         package = lib.mkOption {
-          type = lib.types.str;
-          description = "NPM package providing this Alchemy v2 provider (e.g. `@alchemy.run/cloudflare`).";
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "NPM package providing this Alchemy v2 provider (e.g. `@alchemy.run/cloudflare`). Null for local scaffolded providers that set `localModule`.";
+        };
+        localModule = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Path relative to `alchemy.outputDir` of a scaffolded custom provider module (e.g. `providers/upstash-redis.ts`).";
         };
         namespace = lib.mkOption {
           type = lib.types.str;
           default = adaptersLib.toPascalCase name;
-          description = "TypeScript namespace alias used in `import * as <namespace> from <package>`.";
+          description = "TypeScript namespace alias used in `import * as <namespace> from <package|localModule>`.";
         };
         providersExpr = lib.mkOption {
           type = lib.types.str;
-          description = "TypeScript expression returning the provider Layer (e.g. `Cloudflare.providers()`).";
+          description = "TypeScript expression returning the provider Layer (e.g. `Cloudflare.providers()` or `Upstash.UpstashRedisProvider()`).";
         };
         stateExpr = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
           description = "Optional TypeScript expression returning this provider's state Layer (e.g. `Cloudflare.state()`).";
+        };
+        dependsOn = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          description = "Provider IDs whose Layers must be provided to this provider via `Layer.provideMerge(...)` (e.g. `[\"aws\"]` for custom AWS providers).";
+        };
+        files = lib.mkOption {
+          type = lib.types.attrsOf lib.types.path;
+          default = { };
+          description = "Standalone TypeScript files scaffolded under `alchemy.outputDir` when this provider is active (e.g. `providers/upstash-redis.ts`).";
+        };
+        requiredPackages = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          description = "NPM packages expected in the workspace when this provider is active (e.g. `@distilled.cloud/aws`).";
         };
         deployEnvs = lib.mkOption {
           type = lib.types.attrsOf (lib.types.submodule deployEnvSubmodule);
@@ -299,6 +320,11 @@ let
           type = lib.types.nullOr lib.types.path;
           default = null;
           description = "Optional custom TypeScript file/template path for published complex components.";
+        };
+        extraFiles = lib.mkOption {
+          type = lib.types.attrsOf lib.types.path;
+          default = { };
+          description = "Additional support files scaffolded under `<outputDir>/resources/` alongside a custom emitted component.";
         };
 
         # Fixed-point symbolic handle fields (readOnly + internal).

@@ -46,7 +46,7 @@ let
 
   activeResources = lib.filterAttrs (_: r: r.enable) alchemy.resources;
 
-  activeProviders = lib.unique (
+  seedProviders = lib.unique (
     lib.mapAttrsToList (_: r: r.provider) activeResources
     ++ lib.optionals (
       alchemy.stateBackend != "configured"
@@ -55,6 +55,25 @@ let
       && (alchemy.providers ? ${alchemy.stateBackend})
     ) [ alchemy.stateBackend ]
   );
+
+  expandProviders =
+    seen: queue:
+    if queue == [ ] then
+      seen
+    else
+      let
+        head = builtins.head queue;
+        rest = builtins.tail queue;
+      in
+      if builtins.elem head seen then
+        expandProviders seen rest
+      else
+        let
+          deps = (alchemy.providers.${head} or { }).dependsOn or [ ];
+        in
+        expandProviders (seen ++ [ head ]) (rest ++ deps);
+
+  activeProviders = builtins.sort builtins.lessThan (expandProviders [ ] seedProviders);
 
   enabled = sp.enable && sp.modules.alchemy.enable;
   hasPkgs = !isGlobalEval && pkgs != null;

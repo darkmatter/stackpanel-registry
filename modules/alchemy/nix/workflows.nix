@@ -50,13 +50,18 @@ let
       inherit (alchemy.envLoader) enable snippet;
     };
     providers = lib.mapAttrs (
-      _: p: {
+      pid: p: {
         inherit (p)
           package
+          localModule
           namespace
           providersExpr
           stateExpr
+          dependsOn
           ;
+        files = lib.optionalAttrs (builtins.elem pid activeProviders) (
+          lib.mapAttrs (_: builtins.readFile) p.files
+        );
       }
     ) alchemy.providers;
     resources = lib.mapAttrs (
@@ -77,6 +82,7 @@ let
           ;
         props = alchemyLib.sanitize r.props;
         customSource = if r.emit != null then builtins.readFile r.emit else null;
+        extraFiles = lib.mapAttrs (_: builtins.readFile) r.extraFiles;
       }
     ) activeResources;
     outputs = alchemyLib.sanitize alchemy.outputs;
@@ -90,19 +96,51 @@ let
   '';
 
   # Known targets computed purely in Nix so `files.entries` requires zero IFD.
-  resourceTargets = lib.mapAttrsToList (
-    key: r:
-    let
-      id = "resources/${key}";
-    in
-    {
-      inherit id;
-      relPath = "${outputDir}/resources/${key}.ts";
-      policy = resolvePolicy id r.codegen;
-    }
-  ) activeResources;
+  providerTargets = lib.concatMap (
+    pid:
+    lib.mapAttrsToList (
+      rel: _:
+      let
+        normRel = lib.removePrefix "./" rel;
+        id = if lib.hasPrefix "providers/" normRel then normRel else "providers/${normRel}";
+      in
+      {
+        inherit id;
+        relPath = "${outputDir}/${normRel}";
+        policy = resolvePolicy id null;
+      }
+    ) ((alchemy.providers.${pid} or { }).files or { })
+  ) activeProviders;
 
-  allTargets = resourceTargets ++ [
+  resourceTargets = lib.concatLists (
+    lib.mapAttrsToList (
+      key: r:
+      let
+        id = "resources/${key}";
+        extras = lib.mapAttrsToList (
+          rel: _:
+          let
+            extraId = "resources/${key}/${rel}";
+          in
+          {
+            id = extraId;
+            relPath = "${outputDir}/resources/${rel}";
+            policy = resolvePolicy extraId r.codegen;
+          }
+        ) r.extraFiles;
+      in
+      [
+        {
+          inherit id;
+          relPath = "${outputDir}/resources/${key}.ts";
+          policy = resolvePolicy id r.codegen;
+        }
+      ]
+      ++ extras
+    ) activeResources
+  );
+
+  allTargets = providerTargets ++ resourceTargets ++ [
     {
       id = "entrypoint";
       relPath = entrypoint;
