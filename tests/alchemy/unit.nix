@@ -106,6 +106,27 @@ let
     };
   };
 
+  # Evaluate the bundled default providers/adapters through the real module graph.
+  defaultSp = evalConsumer {
+    extra.stackpanel.modules.alchemy.enable = true;
+  };
+  defaultAdapters = defaultSp.alchemy.adapters;
+
+  # Verify a third-party published provider + single-field override of a default provider merges cleanly.
+  customProviderSp = evalConsumer {
+    extra = {
+      stackpanel.modules.alchemy.enable = true;
+      stackpanel.alchemy.providers = {
+        neon.namespace = "NeonDb";
+        supabase = {
+          package = "@myorg/alchemy-supabase";
+          namespace = "Supabase";
+          providersExpr = "Supabase.providers()";
+        };
+      };
+    };
+  };
+
   # Test adapter resolution precedence across all 4 tiers.
   resolveFor =
     {
@@ -122,7 +143,7 @@ let
           ${framework}.deployMetadata = deployMeta;
         };
       };
-      adapters = adaptersLib.defaultAdapters;
+      adapters = defaultAdapters;
       appName = "web";
       app = {
         path = "apps/web";
@@ -142,7 +163,7 @@ let
       appsComputed.web.framework = "waku";
       appFrameworks.waku.deployMetadata = _: { };
     };
-    adapters = adaptersLib.defaultAdapters;
+    adapters = defaultAdapters;
     projectName = "acme";
     appName = "web";
     app = {
@@ -357,5 +378,20 @@ in
     name = "ADR-0007: duplicate production domain across apps fails evaluation";
     actual = (builtins.tryEval duplicateDomainSp.deployBackends.alchemy.script).success;
     expected = false;
+  }
+  {
+    name = "standalone provider modules allow single-field overrides and custom provider additions";
+    actual = {
+      neonPackage = customProviderSp.alchemy.providers.neon.package;
+      neonNamespace = customProviderSp.alchemy.providers.neon.namespace;
+      hasSupabase = customProviderSp.alchemy.providers ? supabase;
+      hasCloudflare = customProviderSp.alchemy.providers ? cloudflare;
+    };
+    expected = {
+      neonPackage = "@alchemy.run/neon";
+      neonNamespace = "NeonDb";
+      hasSupabase = true;
+      hasCloudflare = true;
+    };
   }
 ]

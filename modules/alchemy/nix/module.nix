@@ -127,6 +127,7 @@ let
 in
 {
   imports = [
+    ./providers
     (lib.stackpanel.mkModule {
       name = "alchemy";
       meta = {

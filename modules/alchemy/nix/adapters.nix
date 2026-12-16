@@ -1,7 +1,8 @@
-# Built-in Alchemy v2 providers, framework adapters, and app -> resource derivation.
+# Alchemy v2 adapter resolution and app -> resource derivation helpers.
 #
-# External framework and stack modules can extend `stackpanel.alchemy.providers`
-# and `stackpanel.alchemy.adapters` with the exact same shape.
+# Concrete providers and `<host>:<framework>` adapters live as standalone Nix
+# modules under `./providers/` (or in third-party Stackpanel modules) and
+# register into `stackpanel.alchemy.{providers,adapters}`.
 { lib }:
 let
   alchemyLib = import ./lib.nix { inherit lib; };
@@ -21,97 +22,12 @@ let
     in
     lib.concatMapStrings cap parts;
 
-  defaultProviders = {
-    cloudflare = {
-      package = "@alchemy.run/cloudflare";
-      namespace = "Cloudflare";
-      providersExpr = "Cloudflare.providers()";
-      stateExpr = "Cloudflare.state()";
-      deployEnvs = {
-        CLOUDFLARE_ACCOUNT_ID = {
-          sops = "/shared/cloudflare-account-id";
-          required = true;
-          description = "Cloudflare account ID that owns deployed Workers, Websites, and state.";
-        };
-        CLOUDFLARE_API_TOKEN = {
-          sops = "/shared/cloudflare-api-token";
-          required = true;
-          description = "Cloudflare API token for Alchemy deployments.";
-        };
-      };
-    };
-
-    aws = {
-      package = "@alchemy.run/aws";
-      namespace = "AWS";
-      providersExpr = "AWS.providers()";
-      stateExpr = "AWS.state()";
-      deployEnvs = { };
-    };
-
-    neon = {
-      package = "@alchemy.run/neon";
-      namespace = "Neon";
-      providersExpr = "Neon.providers()";
-      stateExpr = null;
-      deployEnvs = {
-        NEON_API_KEY = {
-          sops = "/shared/neon-api-key";
-          required = true;
-          description = "Neon API key used by Alchemy to provision Postgres projects.";
-        };
-      };
-    };
-
-    github = {
-      package = "@alchemy.run/github";
-      namespace = "GitHub";
-      providersExpr = "GitHub.providers()";
-      stateExpr = null;
-      deployEnvs = { };
-    };
-  };
-
-  mkCloudflareWebsite =
-    construct:
-    {
-      provider = "cloudflare";
-      inherit construct;
-      requiredPackages = [
-        "@alchemy.run/cloudflare"
-        "@alchemy.run/frontend-frameworks"
-      ];
-    };
-
-  defaultAdapters = {
-    "cloudflare:waku" = mkCloudflareWebsite "Website.Waku";
-    "cloudflare:tanstack-start" = mkCloudflareWebsite "Website.Vite";
-    "cloudflare:nextjs" = mkCloudflareWebsite "Website.Nextjs";
-    "cloudflare:vite" = mkCloudflareWebsite "Website.Vite";
-    "cloudflare:astro" = mkCloudflareWebsite "Website.Astro";
-    "cloudflare:sveltekit" = mkCloudflareWebsite "Website.SvelteKit";
-    "cloudflare:nuxt" = mkCloudflareWebsite "Website.Nuxt";
-    "cloudflare:static-site" = mkCloudflareWebsite "Website.StaticSite";
-    "cloudflare:vinext" = mkCloudflareWebsite "Website.Vinext";
-    "cloudflare:vocs" = mkCloudflareWebsite "Website.Vocs";
-    "cloudflare:foldkit" = mkCloudflareWebsite "Website.Foldkit";
-    "cloudflare:hono" = {
-      provider = "cloudflare";
-      construct = "Worker";
-      requiredPackages = [ "@alchemy.run/cloudflare" ];
-    };
-    "cloudflare:worker" = {
-      provider = "cloudflare";
-      construct = "Worker";
-      requiredPackages = [ "@alchemy.run/cloudflare" ];
-    };
-  };
-
   # Resolve the adapter definition for an app from:
   #   1. app.deployment.alchemy.construct (explicit override)
   #   2. appFrameworks.<fw>.deployMetadata.alchemy (framework-declared Alchemy metadata)
   #   3. stackpanel.alchemy.adapters."<host>:<fw>" (registry lookup)
   #   4. stackpanel.alchemy.adapters."<host>:<cloudflareAdapter>" (legacy deployMetadata fallback)
+  #   5. stackpanel.alchemy.adapters."<host>:worker" (host default fallback, if registered)
   resolveAppAdapter =
     {
       sp,
@@ -147,11 +63,9 @@ let
         else if fw != null && adapters ? "${host}:${fw}" then
           adapters."${host}:${fw}"
           // {
-            props =
-              lib.optionalAttrs (fw == "vite" && !(meta.ssr or false)) { }
-              // lib.optionalAttrs (meta ? entrypoint && meta.entrypoint != null) {
-                main = meta.entrypoint;
-              };
+            props = lib.optionalAttrs (meta ? entrypoint && meta.entrypoint != null) {
+              main = meta.entrypoint;
+            };
           }
         else if legacyKey != null && adapters ? "${host}:${legacyKey}" then
           adapters."${host}:${legacyKey}"
@@ -160,8 +74,8 @@ let
               main = meta.entrypoint;
             };
           }
-        else if host == "cloudflare" then
-          adapters."cloudflare:worker" // { props = { }; }
+        else if adapters ? "${host}:worker" then
+          adapters."${host}:worker" // { props = { }; }
         else
           null;
     in
@@ -273,8 +187,6 @@ in
 {
   inherit
     toPascalCase
-    defaultProviders
-    defaultAdapters
     resolveAppAdapter
     deriveAppResource
     ;

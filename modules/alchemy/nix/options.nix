@@ -461,14 +461,14 @@ in
 
       providers = lib.mkOption {
         type = lib.types.attrsOf (lib.types.submodule providerSubmodule);
-        default = adaptersLib.defaultProviders;
-        description = "Extensible Alchemy v2 provider registry. External modules add providers here.";
+        default = { };
+        description = "Extensible Alchemy v2 provider registry. Default providers are imported from `./providers/`; external modules add providers here.";
       };
 
       adapters = lib.mkOption {
         type = lib.types.attrsOf adapterSubmodule;
-        default = adaptersLib.defaultAdapters;
-        description = "Extensible `<host>:<framework>` adapter registry mapping frameworks to Alchemy v2 constructs.";
+        default = { };
+        description = "Extensible `<host>:<framework>` adapter registry mapping frameworks to Alchemy v2 constructs. Default adapters are imported from `./providers/`.";
       };
 
       resources = lib.mkOption {
