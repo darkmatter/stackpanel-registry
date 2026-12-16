@@ -8,9 +8,22 @@ let
   sp = legacyPackages.stackpanelFullConfig;
   state = legacyPackages.stackpanelSerializable;
   jq = lib.getExe pkgs.jq;
+  bun = lib.getExe pkgs.bun;
+  diffBin = "${pkgs.diffutils}/bin/diff";
   genScript = sp.modules.alchemy.actions.generate.script;
   statusScript = sp.modules.alchemy.actions.status.script;
   panelsById = lib.listToAttrs (map (p: lib.nameValuePair p.id p) state.panelsList);
+
+  # 1. Pure Nix unit tests (nixtest)
+  nixtestLib = import "${inputs.stackpanel.inputs.nixtest.outPath}/src";
+  unitResults = nixtestLib.assertTests (
+    nixtestLib.runTests (import ./unit.nix { inherit lib pkgs inputs; })
+  );
+
+  # 2. Pure Nix namaka golden snapshot check (`snapshots/_snapshots/resource-graph`)
+  namakaSnapshots = inputs.self.snapshots;
+
+  # 3. SDK module contract validation (enabled = false and enabled = true)
   validated = inputs.stackpanel.lib.validateModule {
     inherit pkgs;
     module = inputs.alchemy.stackpanelModules.default;
@@ -20,6 +33,8 @@ let
     };
   };
 in
+assert builtins.seq unitResults true;
+assert builtins.deepSeq namakaSnapshots true;
 assert validated;
 assert sp.modules.alchemy.enable;
 assert sp.deployBackends.alchemy.script != null;
@@ -36,42 +51,40 @@ pkgs.runCommand "alchemy-module-acceptance"
     nativeBuildInputs = [
       pkgs.jq
       pkgs.gnugrep
+      pkgs.diffutils
+      pkgs.bun
     ];
   }
   ''
     set -euo pipefail
+
+    echo "=== 1. nixtest unit tests ==="
+    printf '%s' ${lib.escapeShellArg unitResults}
+
+    echo "=== 2. TS emitter unit tests (bun test) ==="
+    ${bun} test ${inputs.alchemy.outPath}/ts/emit.test.ts
+
+    echo "=== 3. End-to-end scaffold generation & golden TS snapshot diff ==="
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     export STACKPANEL_ROOT="$work"
 
-    # 1. Initial status reports all 4 targets missing
+    # Initial status reports all 4 targets missing
     status0=$(printf '{}' | ${statusScript})
     test "$(printf '%s' "$status0" | ${jq} -r '[.scaffolds[] | select(.state == "missing")] | length')" = "4"
 
-    # 2. Generate all missing targets
+    # Generate all missing targets and diff against committed golden snapshots
     printf '{}' | ${genScript}
-    test -f "$work/alchemy.run.ts"
-    test -f "$work/alchemy/resources/db.ts"
-    test -f "$work/alchemy/resources/uploads.ts"
-    test -f "$work/alchemy/resources/web.ts"
+    ${diffBin} -ru ${./golden} "$work"
 
-    # 3. Verify emitted Effect Service/Layer + Alchemy v2 code (zero @stackpanel imports!)
-    grep -q 'Cloudflare.Website.Waku("Web"' "$work/alchemy/resources/web.ts"
-    grep -q 'const db = yield\* Db;' "$work/alchemy/resources/web.ts"
-    grep -q 'const uploads = yield\* Uploads;' "$work/alchemy/resources/web.ts"
-    grep -q 'Output.map(db.connectionUri, (value) => Redacted.make(value))' "$work/alchemy/resources/web.ts"
-    grep -q 'export class Db extends Context.Service<' "$work/alchemy/resources/db.ts"
-    grep -q 'export const DbLive = Layer.effect(Db, makeDb);' "$work/alchemy/resources/db.ts"
-    grep -q 'Layer.mergeAll(Cloudflare.providers(), Neon.providers())' "$work/alchemy.run.ts"
-    grep -q 'Layer.mergeAll(DbLive, UploadsLive)' "$work/alchemy.run.ts"
-    grep -q '.pipe(Effect.provide(Resources))' "$work/alchemy.run.ts"
+    # Ensure zero Stackpanel runtime imports in emitted files
     ! grep -q '@stackpanel' "$work/alchemy.run.ts" "$work/alchemy/resources/"*.ts
 
-    # 4. Status now reports all 4 synced
+    # Status now reports all 4 synced
     status1=$(printf '{}' | ${statusScript})
     test "$(printf '%s' "$status1" | ${jq} -r '[.scaffolds[] | select(.state == "synced")] | length')" = "4"
 
-    # 5. Customize two files; default generate preserves both, selective --only --overwrite restores only web
+    # Customize two files; default generate preserves both, selective --only --overwrite restores only web
     printf '\n// user edit\n' >> "$work/alchemy.run.ts"
     printf '\n// user edit\n' >> "$work/alchemy/resources/web.ts"
 

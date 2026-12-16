@@ -1,0 +1,7 @@
+dir = "."
+
+[check]
+cmd = ["nix", "eval", "./#snapshots"]
+
+[eval]
+cmd = ["nix", "eval", "./#snapshots"]
