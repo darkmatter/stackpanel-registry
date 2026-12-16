@@ -6,6 +6,11 @@
 let
   sp = legacyPackages.stackpanelFullConfig;
   state = legacyPackages.stackpanelSerializable;
+  panels =
+    if state ? panels then
+      state.panels
+    else
+      lib.listToAttrs (map (p: lib.nameValuePair p.id p) state.panelsList);
   frameworks = {
     docs = {
       id = "nextjs";
@@ -25,7 +30,7 @@ let
     };
   };
   rendered = sp.infra.modules.deployment.inputs.apps;
-  sidebar = state.panels.fly-deployments;
+  sidebar = panels.fly-deployments;
   fly = sp.modules.fly.actions;
   files = sp.files.entries;
   hook = sp.git-hooks.hooks.pre-commit.stackpanel-linters-0;
@@ -64,14 +69,14 @@ assert lib.all (
   app:
   let
     id = frameworks.${app}.id;
-    panel = state.panels."${id}-framework";
+    panel = panels."${id}-framework";
   in
   rendered.${app}.cloudflareAdapter == id && panel.slot == "app:framework" && panel.apps ? ${app}
 ) (builtins.attrNames frameworks);
 assert rendered.docs.output == "export";
 assert
-  state.panels.oxlint-app-config.slot == "app:tab"
-  && state.panels.oxlint-app-config.apps.docs.config.gitHook == "true";
+  panels.oxlint-app-config.slot == "app:tab"
+  && panels.oxlint-app-config.apps.docs.config.gitHook == "true";
 assert hook.entry == lib.getExe (builtins.head sp.appsComputed.docs.wrappedTooling.linters);
 assert !sp.modules.playwright.enable && !(files ? "sites/nextjs/playwright.config.ts");
 assert offered "sites/nextjs/playwright.config.ts" && offered ".github/workflows/e2e.yml";
@@ -79,8 +84,8 @@ assert builtins.elem "sites/nextjs/package.json" (
   map (f: f.path) preview.moduleOutputs.playwright.files
 );
 assert
-  state.panels.fly-app-config.slot == "app:deployment"
-  && builtins.elem "deploy" state.panels.fly-app-config.actions;
+  panels.fly-app-config.slot == "app:deployment"
+  && builtins.elem "deploy" panels.fly-app-config.actions;
 assert fly.deploy.confirm != null && fly.deploy.argsSchema.properties.app.enum == [ "api" ];
 assert sidebar.slot == "sidebar" && sidebar.uiBundle.permissions == [ "actions:run" ];
 assert
