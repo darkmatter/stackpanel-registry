@@ -84,7 +84,7 @@ func writeFixture(dir, root string, modules []moduleInput, localSDK, system stri
 			fmt.Fprintf(&flake, "  inputs.%s.inputs.nixpkgs.follows = \"stackpanel/nixpkgs\";\n", name)
 		}
 	}
-	for _, suite := range []string{"rust", "archetypes", "languages"} {
+	for _, suite := range []string{"rust", "archetypes", "languages", "alchemy"} {
 		fmt.Fprintf(&flake, "  inputs.test-%s.url = %q;\n  inputs.test-%s.inputs.stackpanel.follows = \"stackpanel\";\n", suite, subflake(registry, "tests/"+suite), suite)
 	}
 	flake.WriteString("  outputs = inputs: import ./checks.nix inputs;\n}\n")
