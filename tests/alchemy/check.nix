@@ -17,7 +17,12 @@ let
   # 1. Pure Nix unit tests (nixtest)
   nixtestLib = import "${inputs.stackpanel.inputs.nixtest.outPath}/src";
   unitResults = nixtestLib.assertTests (
-    nixtestLib.runTests (import ./unit.nix { inherit lib pkgs inputs; })
+    nixtestLib.runTests (
+      import ./unit.nix {
+        inherit lib pkgs inputs;
+        stackpanelOptions = legacyPackages.stackpanelOptions;
+      }
+    )
   );
 
   # 2. Pure Nix namaka golden snapshot check (`snapshots/_snapshots/resource-graph`)

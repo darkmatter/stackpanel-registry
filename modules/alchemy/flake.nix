@@ -4,7 +4,7 @@
   outputs =
     { ... }:
     {
-      stackpanelModules.default = import ./nix/module.nix;
+      stackpanelModules.default = ./nix/module.nix;
       stackpanelModuleMeta.followsNixpkgs = false;
     };
 }

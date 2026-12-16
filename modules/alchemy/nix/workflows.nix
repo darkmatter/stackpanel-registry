@@ -738,7 +738,12 @@ EOF
   #    core deploy's Cloudflare host envs) can supply custom descriptions or
   #    SOPS paths without definition conflicts.
   # ---------------------------------------------------------------------------
-  mkDefaultEnvVars = lib.mapAttrs (_: lib.mapAttrs (_: lib.mkDefault));
+  mkDefaultEnvVars = lib.mapAttrs (
+    _: env:
+    lib.mapAttrs (_: lib.mkDefault) (
+      lib.filterAttrs (k: v: k != "_module" && v != null) env
+    )
+  );
 
   providerDeployEnvs = lib.mkMerge (
     map (pid: mkDefaultEnvVars ((alchemy.providers.${pid} or { }).deployEnvs or { })) activeProviders

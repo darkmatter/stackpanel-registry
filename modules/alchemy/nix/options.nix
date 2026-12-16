@@ -114,6 +114,50 @@ let
       };
     };
 
+  deployEnvSubmodule =
+    { name, ... }:
+    {
+      options = {
+        key = lib.mkOption {
+          type = lib.types.str;
+          default = name;
+          description = "Environment variable name exposed in `stackpanel.envs.deploy`. Defaults to the attribute key.";
+          example = "CLOUDFLARE_API_TOKEN";
+        };
+        required = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = "Whether deploy-time validation fails when this variable is missing.";
+        };
+        secret = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = "Whether the variable value is sensitive (implied when `sops` is set).";
+        };
+        value = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Literal non-secret value for this deploy env variable.";
+        };
+        sops = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "SOPS reference of the form `/group/name` (e.g. `/shared/neon-api-key`).";
+          example = "/shared/neon-api-key";
+        };
+        defaultValue = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Fallback value used when neither `value` nor `sops` resolves.";
+        };
+        description = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Human-readable description of this deploy-time environment variable.";
+        };
+      };
+    };
+
   providerSubmodule =
     { name, ... }:
     {
@@ -137,7 +181,7 @@ let
           description = "Optional TypeScript expression returning this provider's state Layer (e.g. `Cloudflare.state()`).";
         };
         deployEnvs = lib.mkOption {
-          type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
+          type = lib.types.attrsOf (lib.types.submodule deployEnvSubmodule);
           default = { };
           description = "Deploy-time env variable declarations contributed to `stackpanel.envs.deploy` when this provider is active.";
         };
@@ -343,10 +387,24 @@ let
     };
   };
 
+  # Explicit option attributes (rather than `lib.mapAttrs`) preserve source
+  # positions (`unsafeGetAttrPos`) so nixd can resolve declaration URIs and
+  # go-to-definition without hitting `<unknown-file>` paths.
   appModule =
     { name, ... }:
     {
-      options.deployment.alchemy = lib.mapAttrs (_: field.asOption) appFields // {
+      _file = ./options.nix;
+      options.deployment.alchemy = {
+        domain = field.asOption appFields.domain;
+        stagingDomain = field.asOption appFields.stagingDomain;
+        workerName = field.asOption appFields.workerName;
+        logicalId = field.asOption appFields.logicalId;
+        entrypoint = field.asOption appFields.entrypoint;
+        stage = field.asOption appFields.stage;
+        profile = field.asOption appFields.profile;
+        compatibilityDate = field.asOption appFields.compatibilityDate;
+        provider = field.asOption appFields.provider;
+        construct = field.asOption appFields.construct;
         include = lib.mkOption {
           type = lib.types.listOf lib.types.str;
           default = [ ];
@@ -378,33 +436,39 @@ in
     appModule
     ;
 
-  options.stackpanel.alchemy =
-    (lib.mapAttrs (_: field.asOption) studioSettings)
-    // {
-      runner = lib.mkOption {
-        type = lib.types.enum [
-          "bun"
-          "node"
-        ];
-        default = "bun";
-        description = studioSettings.runner.description;
-      };
-      stateBackend = lib.mkOption {
-        type = lib.types.enum [
-          "configured"
-          "cloudflare"
-          "local"
-          "aws"
-          "hosted"
-        ];
-        default = "configured";
-        description = studioSettings.stateBackend.description;
-      };
-      codegenMode = lib.mkOption {
-        type = codegenPolicyType;
-        default = "explicit";
-        description = studioSettings.codegenMode.description;
-      };
+  # Explicit option attributes preserve file/line/column `declarationPositions`
+  # for nixd (VS Code / Zed) hover, completion, and go-to-definition.
+  options.stackpanel.alchemy = {
+    outputDir = field.asOption studioSettings.outputDir;
+    entrypoint = field.asOption studioSettings.entrypoint;
+    defaultProfile = field.asOption studioSettings.defaultProfile;
+    devEnable = field.asOption studioSettings.devEnable;
+    devAutoStart = field.asOption studioSettings.devAutoStart;
+    devStage = field.asOption studioSettings.devStage;
+    runner = lib.mkOption {
+      type = lib.types.enum [
+        "bun"
+        "node"
+      ];
+      default = "bun";
+      description = studioSettings.runner.description;
+    };
+    stateBackend = lib.mkOption {
+      type = lib.types.enum [
+        "configured"
+        "cloudflare"
+        "local"
+        "aws"
+        "hosted"
+      ];
+      default = "configured";
+      description = studioSettings.stateBackend.description;
+    };
+    codegenMode = lib.mkOption {
+      type = codegenPolicyType;
+      default = "explicit";
+      description = studioSettings.codegenMode.description;
+    };
 
       codegen = {
         targets = lib.mkOption {

@@ -3,6 +3,7 @@
   lib,
   pkgs,
   inputs,
+  stackpanelOptions,
 }:
 let
   alchemyLib = import (inputs.alchemy.outPath + "/nix/lib.nix") { inherit lib; };
@@ -195,6 +196,41 @@ let
       };
     };
   };
+
+  # Walk an option tree and return any option whose `declarationPositions` has
+  # a non-absolute file path (which causes nixd-attrset-eval to abort on
+  # URIForFile::canonicalize).
+  isAbsPath = p: builtins.isString p && builtins.substring 0 1 p == "/";
+  badDeclarationPaths =
+    path: node:
+    if node ? _type && node._type == "option" then
+      let
+        bad = builtins.filter (p: !(isAbsPath (p.file or ""))) (node.declarationPositions or [ ]);
+        self = lib.optional (bad != [ ]) { inherit path bad; };
+        sub =
+          if node.type ? getSubOptions then
+            let
+              s = builtins.tryEval (node.type.getSubOptions [ ]);
+            in
+            if s.success && builtins.isAttrs s.value then
+              badDeclarationPaths (path ++ [ "<name>" ]) s.value
+            else
+              [ ]
+          else
+            [ ];
+      in
+      self ++ sub
+    else if builtins.isAttrs node then
+      builtins.concatLists (
+        map (k: badDeclarationPaths (path ++ [ k ]) node.${k}) (
+          builtins.filter (k: k != "_module") (builtins.attrNames node)
+        )
+      )
+    else
+      [ ];
+
+  deployEnvSubOptions =
+    (stackpanelOptions.alchemy.providers.type.getSubOptions [ ]).deployEnvs.type.getSubOptions [ ];
 in
 [
   {
@@ -393,5 +429,28 @@ in
       hasSupabase = true;
       hasCloudflare = true;
     };
+  }
+  {
+    name = "nixd: every alchemy and app deployment.alchemy option has absolute declarationPositions";
+    actual =
+      badDeclarationPaths [ "alchemy" ] stackpanelOptions.alchemy
+      ++ badDeclarationPaths [ "apps" "<name>" "deployment" "alchemy" ]
+        (stackpanelOptions.apps.type.getSubOptions [ ]).deployment.alchemy;
+    expected = [ ];
+  }
+  {
+    name = "nixd: provider deployEnvs exposes typed submodule options";
+    actual = builtins.sort builtins.lessThan (
+      builtins.filter (k: k != "_module") (builtins.attrNames deployEnvSubOptions)
+    );
+    expected = [
+      "defaultValue"
+      "description"
+      "key"
+      "required"
+      "secret"
+      "sops"
+      "value"
+    ];
   }
 ]
