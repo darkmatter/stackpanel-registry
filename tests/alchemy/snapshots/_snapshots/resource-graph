@@ -1,0 +1,158 @@
+#json
+{
+  "adapters": [
+    "cloudflare:astro",
+    "cloudflare:foldkit",
+    "cloudflare:hono",
+    "cloudflare:nextjs",
+    "cloudflare:nuxt",
+    "cloudflare:static-site",
+    "cloudflare:sveltekit",
+    "cloudflare:tanstack-start",
+    "cloudflare:vinext",
+    "cloudflare:vite",
+    "cloudflare:vocs",
+    "cloudflare:waku",
+    "cloudflare:worker"
+  ],
+  "deployEnvs": [
+    "CLOUDFLARE_ACCOUNT_ID",
+    "CLOUDFLARE_API_TOKEN",
+    "NEON_API_KEY",
+    "STACKPANEL_API_URL",
+    "STACKPANEL_STATE_BACKEND"
+  ],
+  "outputs": {
+    "dbUrl": {
+      "_alchemy": "output",
+      "path": [
+        "connectionUri"
+      ],
+      "resource": "db"
+    },
+    "webUrl": {
+      "_alchemy": "output",
+      "path": [
+        "url"
+      ],
+      "resource": "web"
+    }
+  },
+  "panels": {
+    "alchemy-app-config": {
+      "module": "alchemy",
+      "slot": "app:deployment",
+      "title": "Alchemy configuration"
+    },
+    "alchemy-sidebar": {
+      "module": "alchemy",
+      "slot": "sidebar",
+      "title": "Alchemy"
+    }
+  },
+  "providers": [
+    "aws",
+    "cloudflare",
+    "github",
+    "neon"
+  ],
+  "resources": {
+    "db": {
+      "app": null,
+      "codegen": null,
+      "construct": "NeonProject",
+      "enable": true,
+      "id": "Postgres",
+      "kind": "component",
+      "props": {
+        "pgVersion": 17,
+        "region": "aws-us-east-1"
+      },
+      "provider": "neon"
+    },
+    "uploads": {
+      "app": null,
+      "codegen": null,
+      "construct": "R2.Bucket",
+      "enable": true,
+      "id": "Uploads",
+      "kind": "resource",
+      "props": {},
+      "provider": "cloudflare"
+    },
+    "web": {
+      "app": "web",
+      "codegen": null,
+      "construct": "Website.Waku",
+      "enable": true,
+      "id": "Web",
+      "kind": "app",
+      "props": {
+        "compatibility": {
+          "date": "2026-05-12",
+          "flags": [
+            "nodejs_compat"
+          ]
+        },
+        "domain": {
+          "_alchemy": "byStage",
+          "cases": {
+            "production": "example.com",
+            "staging": "staging.example.com"
+          }
+        },
+        "env": {
+          "BETTER_AUTH_SECRET": {
+            "_alchemy": "redacted",
+            "value": {
+              "_alchemy": "env",
+              "fallback": "",
+              "name": "BETTER_AUTH_SECRET"
+            }
+          },
+          "DATABASE_URL": {
+            "_alchemy": "redacted",
+            "value": {
+              "_alchemy": "output",
+              "path": [
+                "connectionUri"
+              ],
+              "resource": "db"
+            }
+          },
+          "PUBLIC_URL": {
+            "_alchemy": "env",
+            "fallback": "https://example.com",
+            "name": "PUBLIC_URL"
+          },
+          "UPLOADS": {
+            "_alchemy": "resourceRef",
+            "resource": "uploads"
+          }
+        },
+        "name": {
+          "_alchemy": "template",
+          "parts": [
+            "alchemy-demo-web-",
+            {
+              "_alchemy": "stage"
+            }
+          ]
+        },
+        "rootDir": "apps/web"
+      },
+      "provider": "cloudflare"
+    }
+  },
+  "scripts": [
+    "alchemy:deploy",
+    "alchemy:destroy",
+    "alchemy:dev",
+    "alchemy:drift",
+    "alchemy:generate",
+    "alchemy:plan"
+  ],
+  "services": [
+    "alchemy-dev"
+  ]
+}

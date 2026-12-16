@@ -43,5 +43,6 @@ assert
     inherit (inputs.test-rust.checks.${system}) rust;
     inherit (inputs.test-archetypes.checks.${system}) archetypes;
     inherit (inputs.test-languages.checks.${system}) language-inputs;
+    inherit (inputs.test-alchemy.checks.${system}) alchemy;
   };
 }
