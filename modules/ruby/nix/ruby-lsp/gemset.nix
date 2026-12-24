@@ -54,10 +54,10 @@
     platforms = [ ];
     source = {
       remotes = [ "https://rubygems.org" ];
-      sha256 = "01fmiz052cvnxgdnhb3qwcy88xbv7l3liz0fkvs5qgqqwjp0c1di";
+      sha256 = "0shwgjqbj856mb6m9kgkpy08nhym2gdvc2yaprlimfmky9y3n78z";
       type = "gem";
     };
-    version = "2.18.0";
+    version = "2.21.2";
   };
   kramdown = {
     dependencies = [ "rexml" ];
@@ -130,10 +130,10 @@
     platforms = [ ];
     source = {
       remotes = [ "https://rubygems.org" ];
-      sha256 = "1hcwwr2h8jnqqxmf8mfb52b0dchr7pm064ingflb78wa00qhgk6m";
+      sha256 = "001zkj7czqa6y0z6nsbdcqh1c3i9cghn25j9l1xabpyawa9q9bdh";
       type = "gem";
     };
-    version = "1.18.10";
+    version = "1.19.8";
   };
   observer = {
     groups = [ "default" ];
@@ -386,10 +386,10 @@
     platforms = [ ];
     source = {
       remotes = [ "https://rubygems.org" ];
-      sha256 = "03q1hf12csqy5q2inafzi44179zaq9n5yrb0k2j2llqhzcmbh7vj";
+      sha256 = "07xg6cf5mrkljssj35gmc8nnsfg57f6wfw6whm0s6sw4nd12raax";
       type = "gem";
     };
-    version = "0.9.38";
+    version = "0.9.47";
   };
   yard-activesupport-concern = {
     dependencies = [ "yard" ];
