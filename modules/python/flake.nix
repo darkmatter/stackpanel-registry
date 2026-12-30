@@ -2,9 +2,9 @@
   description = "Python language environment for the project dev shell.";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
-    # Last revision before nixpkgs-python switched its CPython patches to 26.05.
-    nixpkgs-python.url = "github:cachix/nixpkgs-python/17b47d6bf8086cff9957d5e82959a8ef63f72a80";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+    # Its CPython patches must apply to this nixpkgs and to Stackpanel's nixpkgs 25.11 baseline.
+    nixpkgs-python.url = "github:cachix/nixpkgs-python/dde364e3951d3ed35db9674dec1035171a5bedc2";
     nixpkgs-python.inputs.nixpkgs.follows = "nixpkgs";
 
     # Use the workspace reader and builders locked together by the backend set.

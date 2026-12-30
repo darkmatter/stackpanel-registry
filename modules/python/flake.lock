@@ -18,16 +18,16 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1782847189,
-        "narHash": "sha256-twXPFqFsrrY5r28Zh7Homgcp2gUMBgQ6WDS98Q/3xFI=",
+        "lastModified": 1798525466,
+        "narHash": "sha256-AV/dLwfn0HGrHFC0+CuFF8jTvdygZOooMIMN8dcycwc=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "b6018f87da91d19d0ab4cf979885689b469cdd41",
+        "rev": "2b3e32f383b898dd2d63f0133062d3f176925674",
         "type": "github"
       },
       "original": {
         "owner": "NixOS",
-        "ref": "nixos-25.11",
+        "ref": "nixos-26.11",
         "repo": "nixpkgs",
         "type": "github"
       }
@@ -40,17 +40,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1794421154,
-        "narHash": "sha256-+X0h2ODlUvYFDgW77BgwdtENBohbG7uDPbJlRsUibGQ=",
+        "lastModified": 1797511581,
+        "narHash": "sha256-qyJ6WBRvMLGUQszrnNlJY0yZ74WVB91mXlbwrlgk3Bc=",
         "owner": "cachix",
         "repo": "nixpkgs-python",
-        "rev": "17b47d6bf8086cff9957d5e82959a8ef63f72a80",
+        "rev": "dde364e3951d3ed35db9674dec1035171a5bedc2",
         "type": "github"
       },
       "original": {
         "owner": "cachix",
         "repo": "nixpkgs-python",
-        "rev": "17b47d6bf8086cff9957d5e82959a8ef63f72a80",
+        "rev": "dde364e3951d3ed35db9674dec1035171a5bedc2",
         "type": "github"
       }
     },
