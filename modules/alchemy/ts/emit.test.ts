@@ -243,4 +243,129 @@ describe("emitStack", () => {
     expect(targets.find((t) => t.id === "entrypoint")?.policy).toBe("once");
     expect(targets.find((t) => t.id === "resources/db")?.policy).toBe("auto");
   });
+
+  test("scaffolds custom local providers and chains provider dependsOn via Layer.provideMerge", () => {
+    const targets = emitStack(
+      makeManifest({
+        providers: {
+          aws: {
+            package: "@alchemy.run/aws",
+            namespace: "AWS",
+            providersExpr: "AWS.providers()",
+            stateExpr: null,
+          },
+          "aws-ec2": {
+            package: null,
+            localModule: "providers/ec2-instance.ts",
+            namespace: "AwsEc2",
+            providersExpr: "AwsEc2.Ec2InstanceProvider()",
+            stateExpr: null,
+            dependsOn: ["aws"],
+            files: {
+              "providers/ec2-instance.ts": "export const Ec2Instance = () => {};\n",
+              "providers/ec2-lifecycle.ts": "export const helper = true;\n",
+            },
+          },
+          upstash: {
+            package: null,
+            localModule: "providers/upstash-redis.ts",
+            namespace: "Upstash",
+            providersExpr: "Upstash.UpstashRedisProvider()",
+            stateExpr: null,
+            files: {
+              "providers/upstash-redis.ts": "export const UpstashRedis = () => {};\n",
+            },
+          },
+        },
+        resources: {
+          box: {
+            key: "box",
+            id: "Box",
+            kind: "resource",
+            provider: "aws-ec2",
+            construct: "Ec2Instance",
+            props: { name: "web-box" },
+          },
+          cache: {
+            key: "cache",
+            id: "Cache",
+            kind: "resource",
+            provider: "upstash",
+            construct: "UpstashRedis",
+            props: { name: "app-cache" },
+          },
+        },
+      }),
+    );
+
+    const ec2File = targets.find((t) => t.id === "providers/ec2-instance.ts");
+    const lifecycleFile = targets.find((t) => t.id === "providers/ec2-lifecycle.ts");
+    const upstashFile = targets.find((t) => t.id === "providers/upstash-redis.ts");
+    const box = targets.find((t) => t.id === "resources/box")!;
+    const cache = targets.find((t) => t.id === "resources/cache")!;
+    const entry = targets.find((t) => t.id === "entrypoint")!;
+
+    expect(ec2File?.relPath).toBe("alchemy/providers/ec2-instance.ts");
+    expect(lifecycleFile?.relPath).toBe("alchemy/providers/ec2-lifecycle.ts");
+    expect(upstashFile?.relPath).toBe("alchemy/providers/upstash-redis.ts");
+
+    expect(box.content).toContain('import * as AwsEc2 from "../providers/ec2-instance";');
+    expect(box.content).toContain('AwsEc2.Ec2Instance("Box", {');
+    expect(cache.content).toContain('import * as Upstash from "../providers/upstash-redis";');
+
+    expect(entry.content).toContain('import * as AWS from "@alchemy.run/aws";');
+    expect(entry.content).toContain('import * as AwsEc2 from "./alchemy/providers/ec2-instance";');
+    expect(entry.content).toContain('import * as Upstash from "./alchemy/providers/upstash-redis";');
+    expect(entry.content).toContain(
+      "providers: Layer.mergeAll(AwsEc2.Ec2InstanceProvider(), Upstash.UpstashRedisProvider()).pipe(Layer.provideMerge(AWS.providers())),",
+    );
+  });
+
+  test("emits custom component source alongside extraFiles", () => {
+    const targets = emitStack(
+      makeManifest({
+        resources: {
+          secrets: {
+            key: "secrets",
+            id: "Secrets",
+            kind: "component",
+            provider: "cloudflare",
+            construct: "Worker",
+            props: {},
+            customSource: "export const SecretsLive = null;\n",
+            extraFiles: {
+              "secrets-policies.ts": "export const policy = {};\n",
+            },
+          },
+        },
+      }),
+    );
+
+    const extra = targets.find((t) => t.id === "resources/secrets/secrets-policies.ts");
+    expect(extra?.relPath).toBe("alchemy/resources/secrets-policies.ts");
+    expect(extra?.content).toBe("export const policy = {};\n");
+  });
+
+  test("rejects cyclic provider dependencies", () => {
+    expect(() =>
+      emitStack(
+        makeManifest({
+          providers: {
+            a: { package: "pkg-a", namespace: "A", providersExpr: "A.p()", dependsOn: ["b"] },
+            b: { package: "pkg-b", namespace: "B", providersExpr: "B.p()", dependsOn: ["a"] },
+          },
+          resources: {
+            r: {
+              key: "r",
+              id: "R",
+              kind: "resource",
+              provider: "a",
+              construct: "Item",
+              props: {},
+            },
+          },
+        }),
+      ),
+    ).toThrow(/cyclic provider dependency/);
+  });
 });

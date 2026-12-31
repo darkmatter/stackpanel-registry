@@ -7,8 +7,11 @@
 {
   imports = [
     ./aws.nix
+    ./aws-ec2.nix
     ./cloudflare.nix
+    ./docker.nix
     ./github.nix
     ./neon.nix
+    ./upstash.nix
   ];
 }
